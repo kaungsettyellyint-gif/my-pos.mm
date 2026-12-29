@@ -1,0 +1,404 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Signed-in user account profile and active business pointer.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "email": { "type": "string", "description": "User email address from Google Sign-In." },
+        "displayName": { "type": "string", "description": "Display name of the user." },
+        "businessId": { "type": "string", "description": "Active business document ID." },
+        "branchId": { "type": "string", "description": "Active branch document ID." },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "EMPLOYEE"], "description": "User role in the active business." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Multi-tenant retail business profile for My POS.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "UID of the business owner." },
+        "memberUids": { "type": "array", "description": "Bounded list of member UIDs authorized to access this business." },
+        "name": { "type": "string", "description": "Business name." },
+        "businessType": { "type": "string", "description": "Business category such as Mini Mart or Grocery." },
+        "address": { "type": "string", "description": "Business street address." },
+        "phone": { "type": "string", "description": "Business contact phone." },
+        "currency": { "type": "string", "enum": ["MMK"], "description": "Default currency code (MMK)." },
+        "joinCode": { "type": "string", "description": "Join code shared by owner with invited employees." },
+        "ownerName": { "type": "string", "description": "Business owner full name." },
+        "taxRatePercent": { "type": "integer", "description": "Optional integer tax percentage (0-50)." },
+        "serviceChargePercent": { "type": "integer", "description": "Optional integer service charge percentage (0-50)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "memberUids", "name", "businessType", "address", "phone", "currency", "joinCode", "ownerName", "createdAt", "updatedAt"]
+    },
+    "BusinessMember": {
+      "title": "BusinessMember",
+      "description": "Authoritative role-based membership record for a user within a business.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Member Firebase Auth UID." },
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs for secure list queries." },
+        "displayName": { "type": "string", "description": "Member display name." },
+        "email": { "type": "string", "description": "Member email address." },
+        "role": { "type": "string", "enum": ["OWNER", "MANAGER", "EMPLOYEE"], "description": "Access role within the business." },
+        "branchId": { "type": "string", "description": "Assigned branch ID." },
+        "active": { "type": "boolean", "description": "Whether the staff account is active." },
+        "canConfirmMmQr": { "type": "boolean", "description": "Explicit permission to confirm MM QR payments." },
+        "canManagePaymentSettings": { "type": "boolean", "description": "Explicit permission to configure merchant MM QR images." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "businessId", "ownerId", "memberUids", "displayName", "email", "role", "branchId", "active", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Owner-created invitation authorizing an employee email to join a business.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs." },
+        "email": { "type": "string", "description": "Invited employee email address (lowercase)." },
+        "role": { "type": "string", "enum": ["EMPLOYEE"], "description": "Role granted upon acceptance." },
+        "branchId": { "type": "string", "description": "Assigned branch ID." },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED"], "description": "Invitation status." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["businessId", "ownerId", "memberUids", "email", "role", "branchId", "status", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Retail shop branch belonging to a business.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs for secure list queries." },
+        "name": { "type": "string", "description": "Branch name." },
+        "address": { "type": "string", "description": "Branch address." },
+        "phone": { "type": "string", "description": "Branch phone number." },
+        "mainBranch": { "type": "boolean", "description": "Whether this is the primary headquarters branch." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["businessId", "ownerId", "memberUids", "name", "address", "phone", "mainBranch", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Sellable retail inventory product tracked in Myanmar Kyat (MMK).",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "branchId": { "type": "string", "description": "Branch ID." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs for secure list queries." },
+        "name": { "type": "string", "description": "Product name." },
+        "sku": { "type": "string", "description": "Stock Keeping Unit code." },
+        "barcode": { "type": "string", "description": "Barcode value (EAN-13, UPC, Code 128, QR, etc.)." },
+        "category": { "type": "string", "description": "Product category." },
+        "unit": { "type": "string", "description": "Optional unit of measure (e.g. pcs, bottle, pack, box)." },
+        "variants": { "type": "array", "description": "Optional bounded list of product variants (e.g. sizes/flavors)." },
+        "imageUri": { "type": "string", "description": "Optional product photo URI or bundled preset key." },
+        "purchasePriceMmk": { "type": "integer", "description": "Purchase cost in MMK." },
+        "sellingPriceMmk": { "type": "integer", "description": "Retail selling price in MMK." },
+        "stockQuantity": { "type": "integer", "description": "Current stock quantity on hand." },
+        "minStockAlert": { "type": "integer", "description": "Threshold for low stock alert." },
+        "active": { "type": "boolean", "description": "Whether the product is active for sale." },
+        "archived": { "type": "boolean", "description": "Whether the product is soft-archived from active catalog and POS." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["businessId", "branchId", "ownerId", "memberUids", "name", "sku", "barcode", "category", "purchasePriceMmk", "sellingPriceMmk", "stockQuantity", "minStockAlert", "active", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Immutable retail checkout transaction with idempotent document ID and refund state.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "branchId": { "type": "string", "description": "Branch ID." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs for secure list queries." },
+        "receiptNumber": { "type": "string", "description": "Human-readable receipt number." },
+        "items": { "type": "array", "description": "Bounded list of sold line item maps." },
+        "itemCount": { "type": "integer", "description": "Total unit quantity sold." },
+        "subtotalMmk": { "type": "integer", "description": "Sum of line totals in MMK." },
+        "discountMmk": { "type": "integer", "description": "Discount amount in MMK." },
+        "taxMmk": { "type": "integer", "description": "Optional integer tax amount in MMK." },
+        "serviceChargeMmk": { "type": "integer", "description": "Optional integer service charge amount in MMK." },
+        "totalMmk": { "type": "integer", "description": "Final total in MMK (subtotalMmk - discountMmk + taxMmk + serviceChargeMmk)." },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "MM_QR", "BANK_QR", "SPLIT"], "description": "Payment method." },
+        "paymentReference": { "type": "string", "description": "Optional manual bank or QR reference note." },
+        "paymentTransactionId": { "type": "string", "description": "Optional linked paymentTransactions document ID." },
+        "idempotencyKey": { "type": "string", "description": "Idempotency key preventing duplicate sales and stock deductions." },
+        "cashReceivedMmk": { "type": "integer", "description": "Total amount tendered in MMK." },
+        "splitCashMmk": { "type": "integer", "description": "Optional cash portion for SPLIT payments in MMK." },
+        "splitBankQrMmk": { "type": "integer", "description": "Optional bank/QR portion for SPLIT payments in MMK." },
+        "changeMmk": { "type": "integer", "description": "Change returned in MMK." },
+        "status": { "type": "string", "enum": ["COMPLETED", "PARTIALLY_REFUNDED", "REFUNDED"], "description": "Sale transaction status." },
+        "cashierId": { "type": "string", "description": "UID of cashier who completed the sale." },
+        "cashierName": { "type": "string", "description": "Name of cashier who completed the sale." },
+        "refundedQuantities": { "type": "object", "description": "Map of productId to cumulative refunded quantity." },
+        "refundedBy": { "type": "string", "description": "UID of owner who processed refund." },
+        "refundReason": { "type": "string", "description": "Optional reason for refund." },
+        "refundedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of refund." },
+        "completedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when payment was confirmed and sale completed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["businessId", "branchId", "ownerId", "memberUids", "receiptNumber", "items", "itemCount", "subtotalMmk", "discountMmk", "totalMmk", "paymentMethod", "cashReceivedMmk", "changeMmk", "status", "cashierId", "cashierName", "createdAt", "updatedAt"]
+    },
+    "BusinessPaymentSettings": {
+      "title": "BusinessPaymentSettings",
+      "description": "Per-business and per-branch merchant-uploaded Myanmar MM QR image configuration.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "branchId": { "type": "string", "description": "Branch ID or 'default' for business-wide fallback." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs for secure list queries." },
+        "mmQrImageUrl": { "type": "string", "description": "Firebase Storage HTTPS download URL or validated Cloud Firestore PNG/JPEG data URI of merchant MM QR image." },
+        "mmQrStoragePath": { "type": "string", "description": "Optional Firebase Storage path (businesses/{businessId}/branches/{branchId}/payment/mmqr/{fileName})." },
+        "mmQrStorageBackend": { "type": "string", "enum": ["FIREBASE_STORAGE", "FIRESTORE_VAULT", "LOCAL_PREVIEW"], "description": "Storage backend backing the active merchant MM QR image." },
+        "mmQrConfigured": { "type": "boolean", "description": "Whether a valid merchant MM QR image is active." },
+        "updatedBy": { "type": "string", "description": "UID of authorized owner/manager who updated settings." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["businessId", "branchId", "ownerId", "memberUids", "mmQrConfigured", "updatedBy", "updatedAt"]
+    },
+    "PaymentTransaction": {
+      "title": "PaymentTransaction",
+      "description": "Payment verification ledger tracking Cash and Myanmar MM QR payments (PENDING_CONFIRMATION -> COMPLETED/CANCELLED/EXPIRED/REFUNDED).",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "branchId": { "type": "string", "description": "Branch ID." },
+        "branchName": { "type": "string", "description": "Branch display name." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs for secure list queries." },
+        "saleDraftId": { "type": "string", "description": "Draft/linked sale document ID." },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "MM_QR"], "description": "Payment method." },
+        "items": { "type": "array", "description": "Bounded list of cart line items." },
+        "itemCount": { "type": "integer", "description": "Total unit quantity." },
+        "subtotalMmk": { "type": "integer", "description": "Subtotal in MMK." },
+        "discountMmk": { "type": "integer", "description": "Discount in MMK." },
+        "taxMmk": { "type": "integer", "description": "Tax in MMK." },
+        "serviceChargeMmk": { "type": "integer", "description": "Service charge in MMK." },
+        "amountMMK": { "type": "integer", "description": "Exact payment total in MMK." },
+        "status": { "type": "string", "enum": ["PENDING_CONFIRMATION", "COMPLETED", "CANCELLED", "EXPIRED", "REFUNDED"], "description": "Verification status." },
+        "createdBy": { "type": "string", "description": "UID of cashier who initiated the payment." },
+        "createdByName": { "type": "string", "description": "Display name of cashier." },
+        "confirmedBy": { "type": "string", "description": "UID of owner/manager who confirmed receipt." },
+        "confirmedByName": { "type": "string", "description": "Display name of confirmer." },
+        "cancelledBy": { "type": "string", "description": "UID of user who cancelled the pending payment." },
+        "cancelReason": { "type": "string", "description": "Reason for cancellation." },
+        "completedSaleId": { "type": "string", "description": "ID of created completed Sale document upon confirmation." },
+        "receiptNumber": { "type": "string", "description": "Generated receipt number upon confirmation." },
+        "idempotencyKey": { "type": "string", "description": "Unique key preventing duplicate confirmation or stock deduction." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "confirmedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of manual confirmation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": ["businessId", "branchId", "branchName", "ownerId", "memberUids", "saleDraftId", "paymentMethod", "items", "itemCount", "subtotalMmk", "discountMmk", "taxMmk", "serviceChargeMmk", "amountMMK", "status", "createdBy", "createdByName", "idempotencyKey", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable inventory audit record created for every stock increase or decrease.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "description": "Parent business ID." },
+        "branchId": { "type": "string", "description": "Branch ID." },
+        "ownerId": { "type": "string", "description": "Business owner UID." },
+        "memberUids": { "type": "array", "description": "Denormalized member UIDs for secure list queries." },
+        "productId": { "type": "string", "description": "Affected product document ID." },
+        "productName": { "type": "string", "description": "Snapshot of product name at movement time." },
+        "type": { "type": "string", "enum": ["INITIAL", "SALE", "RESTOCK", "ADJUSTMENT", "REFUND"], "description": "Movement reason type." },
+        "quantityDelta": { "type": "integer", "description": "Signed stock quantity change." },
+        "previousStock": { "type": "integer", "description": "Stock quantity before the movement." },
+        "newStock": { "type": "integer", "description": "Stock quantity after the movement." },
+        "referenceId": { "type": "string", "description": "Optional sale or batch reference ID." },
+        "note": { "type": "string", "description": "Optional explanation note." },
+        "performedBy": { "type": "string", "description": "UID of user who triggered the movement." },
+        "performedByName": { "type": "string", "description": "Display name of user who triggered the movement." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["businessId", "branchId", "ownerId", "memberUids", "productId", "productName", "type", "quantityDelta", "previousStock", "newStock", "performedBy", "performedByName", "createdAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Vendor or wholesale supplier record scoped to a single business.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "note": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "ownerId", "memberUids", "name", "createdAt", "updatedAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Immutable inventory purchase record separated from operating expenses (cost recognized via COGS on sale).",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "items": { "type": "array" },
+        "totalCostMmk": { "type": "integer" },
+        "paidAmountMmk": { "type": "integer" },
+        "outstandingAmountMmk": { "type": "integer" },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PARTIAL", "UNPAID"] },
+        "note": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "branchId", "ownerId", "memberUids", "supplierName", "items", "totalCostMmk", "paidAmountMmk", "outstandingAmountMmk", "paymentStatus", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "OperatingExpense": {
+      "title": "OperatingExpense",
+      "description": "Business operating expense (rent, utilities, salaries, marketing, etc.) deducted from Gross Profit for Net Profit/Loss.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "category": { "type": "string", "enum": ["RENT", "UTILITIES", "SALARIES", "MARKETING", "SUPPLIES", "TRANSPORT", "MAINTENANCE", "TAX_FEE", "OTHER"] },
+        "title": { "type": "string" },
+        "amountMmk": { "type": "integer" },
+        "paymentMethod": { "type": "string" },
+        "note": { "type": "string" },
+        "incurredAtMs": { "type": "integer" },
+        "recordedBy": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "branchId", "ownerId", "memberUids", "category", "title", "amountMmk", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Shop customer CRM record isolated to a business.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "notes": { "type": "string" },
+        "totalSpentMmk": { "type": "integer" },
+        "visitCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "ownerId", "memberUids", "name", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only audit log for sensitive business and financial operations.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string" },
+        "branchId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "ownerId", "memberUids", "actorUid", "action", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and active business pointer isolated to the signed-in user."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Multi-tenant business documents accessible only to members of the business."
+    },
+    "/businesses/{businessId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/BusinessMember" },
+      "description": "Authoritative RBAC membership records for owners and employees."
+    },
+    "/businesses/{businessId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Owner-issued employee invitations keyed by normalized email."
+    },
+    "/businesses/{businessId}/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Branches belonging to a business."
+    },
+    "/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Retail products and live inventory stock quantities."
+    },
+    "/businesses/{businessId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Idempotent sales transactions and digital receipts with point-in-time COGS snapshots."
+    },
+    "/businesses/{businessId}/stock_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable stock movement audit trail."
+    },
+    "/businesses/{businessId}/businessPaymentSettings/{branchId}": {
+      "schema": { "$ref": "#/entities/BusinessPaymentSettings" },
+      "description": "Per-business and per-branch merchant Myanmar MM QR image configuration."
+    },
+    "/businesses/{businessId}/paymentTransactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/PaymentTransaction" },
+      "description": "Cash and Myanmar MM QR payment verification ledger with strict state machine transitions."
+    },
+    "/businesses/{businessId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Shop-scoped supplier directory."
+    },
+    "/businesses/{businessId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Immutable stock purchase records with supplier payment tracking."
+    },
+    "/businesses/{businessId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/OperatingExpense" },
+      "description": "Categorized operating expenses for Profit & Loss accounting."
+    },
+    "/businesses/{businessId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Shop customer CRM directory."
+    },
+    "/businesses/{businessId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only financial and administrative audit trail."
+    }
+  }
+}

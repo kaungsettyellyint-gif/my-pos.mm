@@ -1,0 +1,1040 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 150 && id.matches('^[a-zA-Z0-9_.+\\-@]+$');
+    }
+
+    function isValidMemberUids(uids) {
+      return uids is list && uids.size() >= 1 && uids.size() <= 50 && uids[0] is string;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function memberDoc(businessId, uid) {
+      return get(/databases/$(database)/documents/businesses/$(businessId)/members/$(uid));
+    }
+
+    function hasMemberDoc(businessId, uid) {
+      return exists(/databases/$(database)/documents/businesses/$(businessId)/members/$(uid));
+    }
+
+    function isBusinessOwnerRecord(businessId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid;
+    }
+
+    function isBusinessMember(businessId) {
+      return isSignedIn() && (
+        (hasMemberDoc(businessId, request.auth.uid) &&
+         memberDoc(businessId, request.auth.uid).data.active == true) ||
+        isBusinessOwnerRecord(businessId)
+      );
+    }
+
+    function isBusinessOwner(businessId) {
+      return isSignedIn() && (
+        (hasMemberDoc(businessId, request.auth.uid) &&
+         memberDoc(businessId, request.auth.uid).data.active == true &&
+         memberDoc(businessId, request.auth.uid).data.role == 'OWNER') ||
+        isBusinessOwnerRecord(businessId)
+      );
+    }
+
+    function canConfirmMmQrPayment(businessId) {
+      return isBusinessOwner(businessId) || (
+        isBusinessMember(businessId) &&
+        hasMemberDoc(businessId, request.auth.uid) && (
+          memberDoc(businessId, request.auth.uid).data.role in ['OWNER', 'MANAGER'] ||
+          memberDoc(businessId, request.auth.uid).data.get('canConfirmMmQr', false) == true
+        )
+      );
+    }
+
+    function canManagePaymentSettings(businessId) {
+      return isBusinessOwner(businessId) || (
+        isBusinessMember(businessId) &&
+        hasMemberDoc(businessId, request.auth.uid) && (
+          memberDoc(businessId, request.auth.uid).data.role == 'OWNER' ||
+          memberDoc(businessId, request.auth.uid).data.get('canManagePaymentSettings', false) == true
+        )
+      );
+    }
+
+    function canReadBusinessSubdoc(businessId) {
+      return isSignedIn() && (
+        (resource != null && request.auth.uid in resource.data.memberUids) ||
+        isBusinessMember(businessId)
+      );
+    }
+
+    function isBusinessOwnerOrBootstrapping(businessId) {
+      return isSignedIn() && (
+        isBusinessOwner(businessId) ||
+        (existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
+         getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid)
+      );
+    }
+
+    function hasVerifiedInvite(businessId) {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true &&
+        exists(/databases/$(database)/documents/businesses/$(businessId)/invites/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/businesses/$(businessId)/invites/$(request.auth.token.email.lower())).data.status == 'PENDING';
+    }
+
+    // --- VALIDATION HELPERS (ANTI-UPDATE-GAP) ---
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.email is string && data.email.size() <= 150 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('businessId' in data) || (data.businessId is string && data.businessId.size() <= 128)) &&
+        (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 128)) &&
+        (!('role' in data) || (data.role in ['OWNER', 'MANAGER', 'EMPLOYEE'])) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function optionalInt(data, key) {
+      return (key in data) ? data[key] : 0;
+    }
+
+    function isValidBusiness(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        (!('ownerUid' in data) || data.ownerUid == data.ownerId) &&
+        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 150)) &&
+        (!('status' in data) || data.status in ['ACTIVE', 'SUSPENDED', 'ARCHIVED']) &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.businessType is string && data.businessType.size() >= 1 && data.businessType.size() <= 80 &&
+        data.address is string && data.address.size() <= 300 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.currency in ['MMK', 'USD', 'THB', 'SGD'] &&
+        (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 64)) &&
+        data.joinCode is string && data.joinCode.size() >= 4 && data.joinCode.size() <= 24 &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 100 &&
+        (!('taxRatePercent' in data) || (data.taxRatePercent is int && data.taxRatePercent >= 0 && data.taxRatePercent <= 50)) &&
+        (!('serviceChargePercent' in data) || (data.serviceChargePercent is int && data.serviceChargePercent >= 0 && data.serviceChargePercent <= 50)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBusinessMember(data, businessId, memberUid) {
+      return data.userId == memberUid &&
+        data.businessId == businessId &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() <= 150 &&
+        data.role in ['OWNER', 'MANAGER', 'EMPLOYEE'] &&
+        data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 128 &&
+        data.active is bool &&
+        (!('canConfirmMmQr' in data) || data.canConfirmMmQr is bool) &&
+        (!('canManagePaymentSettings' in data) || data.canManagePaymentSettings is bool) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStaffInvite(data, businessId) {
+      return data.businessId == businessId &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidMemberUids(data.memberUids) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.role == 'EMPLOYEE' &&
+        data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 128 &&
+        data.status in ['PENDING', 'ACCEPTED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBranch(data, businessId) {
+      return data.businessId == businessId &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.address is string && data.address.size() <= 300 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.mainBranch is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProduct(data, businessId) {
+      return data.businessId == businessId &&
+        data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 128 &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.sku is string && data.sku.size() <= 64 &&
+        data.barcode is string && data.barcode.size() <= 64 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        (!('unit' in data) || (data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 24)) &&
+        (!('variants' in data) || (data.variants is list && data.variants.size() <= 20)) &&
+        (!('imageUri' in data) || (data.imageUri is string && data.imageUri.size() <= 500)) &&
+        data.purchasePriceMmk is int && data.purchasePriceMmk >= 0 && data.purchasePriceMmk <= 1000000000 &&
+        data.sellingPriceMmk is int && data.sellingPriceMmk >= 0 && data.sellingPriceMmk <= 1000000000 &&
+        data.stockQuantity is int && data.stockQuantity >= 0 && data.stockQuantity <= 10000000 &&
+        data.minStockAlert is int && data.minStockAlert >= 0 && data.minStockAlert <= 1000000 &&
+        data.active is bool &&
+        (!('archived' in data) || data.archived is bool) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSale(data, businessId) {
+      return data.businessId == businessId &&
+        data.branchId is string && data.branchId.size() >= 1 &&
+        data.ownerId is string && data.ownerId.size() >= 1 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.receiptNumber is string && data.receiptNumber.size() >= 3 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        data.itemCount is int && data.itemCount >= 1 &&
+        data.subtotalMmk is int && data.subtotalMmk >= 0 &&
+        data.discountMmk is int && data.discountMmk >= 0 && data.discountMmk <= data.subtotalMmk &&
+        (!('taxMmk' in data) || (data.taxMmk is int && data.taxMmk >= 0)) &&
+        (!('serviceChargeMmk' in data) || (data.serviceChargeMmk is int && data.serviceChargeMmk >= 0)) &&
+        data.totalMmk is int && data.totalMmk == (data.subtotalMmk - data.discountMmk + optionalInt(data, 'taxMmk') + optionalInt(data, 'serviceChargeMmk')) &&
+        data.paymentMethod in ['CASH', 'MM_QR', 'BANK_QR', 'SPLIT'] &&
+        (data.paymentMethod != 'SPLIT' || (
+          optionalInt(data, 'splitCashMmk') > 0 &&
+          optionalInt(data, 'splitBankQrMmk') > 0 &&
+          optionalInt(data, 'splitBankQrMmk') <= data.totalMmk &&
+          data.cashReceivedMmk == (optionalInt(data, 'splitCashMmk') + optionalInt(data, 'splitBankQrMmk'))
+        )) &&
+        data.cashReceivedMmk is int && data.cashReceivedMmk >= data.totalMmk &&
+        data.changeMmk is int && data.changeMmk == (data.cashReceivedMmk - data.totalMmk) &&
+        data.status in ['COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED'] &&
+        data.cashierId is string && data.cashierId.size() >= 1 &&
+        data.cashierName is string && data.cashierName.size() >= 1 &&
+        (!('totalCogsMmk' in data) || (data.totalCogsMmk is int && data.totalCogsMmk >= 0)) &&
+        (!('refundedAmountMmk' in data) || (data.refundedAmountMmk is int && data.refundedAmountMmk >= 0)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMmQrImageUrl(url) {
+      return url is string && (
+        (url.size() >= 10 && url.size() <= 2000 && url[0:8] == 'https://') ||
+        (url.size() >= 30 && url.size() <= 800000 &&
+          (url[0:22] == 'data:image/png;base64,' || url[0:23] == 'data:image/jpeg;base64,'))
+      );
+    }
+
+    function isValidPaymentSettings(data, businessId, branchId) {
+      return data.businessId == businessId &&
+        data.branchId == branchId &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.mmQrConfigured is bool &&
+        (!('mmQrImageUrl' in data) || isValidMmQrImageUrl(data.mmQrImageUrl)) &&
+        (!('mmQrStoragePath' in data) || (data.mmQrStoragePath is string && data.mmQrStoragePath.size() >= 1 && data.mmQrStoragePath.size() <= 300)) &&
+        (!('mmQrStorageBackend' in data) || (data.mmQrStorageBackend in ['FIREBASE_STORAGE', 'FIRESTORE_VAULT', 'LOCAL_PREVIEW'])) &&
+        (!data.mmQrConfigured || ('mmQrImageUrl' in data && isValidMmQrImageUrl(data.mmQrImageUrl))) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPaymentTransaction(data, businessId) {
+      return data.businessId == businessId &&
+        data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 128 &&
+        data.branchName is string && data.branchName.size() <= 100 &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.saleDraftId is string && data.saleDraftId.size() >= 1 && data.saleDraftId.size() <= 128 &&
+        data.paymentMethod in ['CASH', 'MM_QR'] &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map &&
+        data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100000 &&
+        data.subtotalMmk is int && data.subtotalMmk >= 0 && data.subtotalMmk <= 1000000000 &&
+        data.discountMmk is int && data.discountMmk >= 0 && data.discountMmk <= data.subtotalMmk &&
+        data.taxMmk is int && data.taxMmk >= 0 && data.taxMmk <= 1000000000 &&
+        data.serviceChargeMmk is int && data.serviceChargeMmk >= 0 && data.serviceChargeMmk <= 1000000000 &&
+        data.amountMMK is int && data.amountMMK == (data.subtotalMmk - data.discountMmk + data.taxMmk + data.serviceChargeMmk) &&
+        data.status in ['PENDING_CONFIRMATION', 'COMPLETED', 'CANCELLED', 'EXPIRED', 'REFUNDED'] &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
+        (!('confirmedBy' in data) || (data.confirmedBy is string && data.confirmedBy.size() <= 128)) &&
+        (!('confirmedByName' in data) || (data.confirmedByName is string && data.confirmedByName.size() <= 100)) &&
+        (!('cancelledBy' in data) || (data.cancelledBy is string && data.cancelledBy.size() <= 128)) &&
+        (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 200)) &&
+        (!('completedSaleId' in data) || (data.completedSaleId is string && data.completedSaleId.size() <= 128)) &&
+        (!('receiptNumber' in data) || (data.receiptNumber is string && data.receiptNumber.size() <= 64)) &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        (!('confirmedAt' in data) || isValidTimestamp(data.confirmedAt)) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStockMovement(data, businessId) {
+      return data.businessId == businessId &&
+        data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 128 &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120 &&
+        data.type in ['INITIAL', 'SALE', 'RESTOCK', 'ADJUSTMENT', 'REFUND', 'PURCHASE', 'DAMAGED'] &&
+        data.quantityDelta is int && data.quantityDelta != 0 && data.quantityDelta >= -1000000 && data.quantityDelta <= 1000000 &&
+        data.previousStock is int && data.previousStock >= 0 && data.previousStock <= 10000000 &&
+        data.newStock is int && data.newStock >= 0 && data.newStock <= 10000000 &&
+        data.newStock == (data.previousStock + data.quantityDelta) &&
+        (!('unitCostMmk' in data) || (data.unitCostMmk is int && data.unitCostMmk >= 0 && data.unitCostMmk <= 1000000000)) &&
+        (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+        data.performedBy is string && data.performedBy.size() >= 1 && data.performedBy.size() <= 128 &&
+        data.performedByName is string && data.performedByName.size() >= 1 && data.performedByName.size() <= 100 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidDisplayImageUrlOrEmpty(url) {
+      return url is string && (
+        url == '' ||
+        isValidMmQrImageUrl(url)
+      );
+    }
+
+    function isValidAuthorizedCustomerUids(uids) {
+      return uids is list && uids.size() <= 20;
+    }
+
+    function isValidPairingToken(data, tokenCode) {
+      return data.code == tokenCode &&
+        tokenCode.size() >= 6 && tokenCode.size() <= 16 &&
+        data.businessId is string && data.businessId.size() >= 1 && data.businessId.size() <= 128 &&
+        data.businessName is string && data.businessName.size() <= 120 &&
+        data.branchId is string && data.branchId.size() >= 1 && data.branchId.size() <= 128 &&
+        data.branchName is string && data.branchName.size() <= 120 &&
+        data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128 &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerDeviceId is string && data.ownerDeviceId.size() >= 1 && data.ownerDeviceId.size() <= 128 &&
+        data.ownerDeviceName is string && data.ownerDeviceName.size() <= 100 &&
+        (!('ownerDeviceRole' in data) || data.ownerDeviceRole == 'OWNER_POS') &&
+        data.status in ['ACTIVE', 'CLAIMED', 'REVOKED'] &&
+        (!('claimedByUid' in data) || (data.claimedByUid is string && data.claimedByUid.size() <= 128)) &&
+        (!('claimedByDeviceId' in data) || (data.claimedByDeviceId is string && data.claimedByDeviceId.size() <= 128)) &&
+        (!('claimedByDeviceName' in data) || (data.claimedByDeviceName is string && data.claimedByDeviceName.size() <= 100)) &&
+        (!('claimedDeviceRole' in data) || data.claimedDeviceRole in ['', 'CUSTOMER_DISPLAY']) &&
+        data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function hasClaimedPairingTokenForSession(businessId, sessionId, tokenCode) {
+      return tokenCode is string && tokenCode.size() >= 6 &&
+        existsAfter(/databases/$(database)/documents/pos_pairing_tokens/$(tokenCode)) &&
+        getAfter(/databases/$(database)/documents/pos_pairing_tokens/$(tokenCode)).data.status == 'CLAIMED' &&
+        getAfter(/databases/$(database)/documents/pos_pairing_tokens/$(tokenCode)).data.claimedByUid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/pos_pairing_tokens/$(tokenCode)).data.businessId == businessId &&
+        getAfter(/databases/$(database)/documents/pos_pairing_tokens/$(tokenCode)).data.sessionId == sessionId;
+    }
+
+    function isValidPosDisplaySession(data, businessId, sessionId) {
+      return data.sessionId == sessionId &&
+        data.businessId == businessId &&
+        data.branchId is string && data.branchId.size() >= 1 &&
+        data.ownerId is string && data.ownerId.size() >= 1 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        isValidAuthorizedCustomerUids(data.authorizedCustomerUids) &&
+        data.pairingStatus in ['UNPAIRED', 'PAIRING_PENDING', 'PAIRED', 'REVOKED'] &&
+        data.displayState in ['IDLE', 'SHOPPING', 'PAYMENT_SELECTION', 'MM_QR_PAYMENT', 'PAYMENT_COMPLETED', 'CLOSED_NIGHT'] &&
+        data.items is list && data.items.size() <= 100 &&
+        data.itemCount is int && data.itemCount >= 0 &&
+        data.subtotalMmk is int && data.subtotalMmk >= 0 &&
+        data.discountMmk is int && data.discountMmk >= 0 &&
+        data.grandTotalMmk is int && data.grandTotalMmk >= 0 &&
+        data.completedAmountMmk is int && data.completedAmountMmk >= 0 &&
+        data.returnToIdleDelaySec is int && data.returnToIdleDelaySec >= 1 && data.returnToIdleDelaySec <= 60 &&
+        isValidDisplayImageUrlOrEmpty(data.mmQrImageUrl) &&
+        (!('displayStage' in data) || data.displayStage in ['IDLE_WALLPAPER', 'CHECKOUT_PREVIEW', 'CASH_PAYMENT', 'MMQR_PAYMENT', 'WAITING_FOR_CONFIRMATION', 'PAYMENT_COMPLETED', 'THANK_YOU', 'RETURN_TO_IDLE']) &&
+        (!('lastEventType' in data) || data.lastEventType is string) &&
+        (!('serverConfirmed' in data) || data.serverConfirmed is bool) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCustomerDisplaySettings(data, businessId, branchId) {
+      return data.businessId == businessId &&
+        data.branchId == branchId &&
+        data.ownerId is string && data.ownerId.size() >= 1 &&
+        isValidMemberUids(data.memberUids) &&
+        data.ownerId in data.memberUids &&
+        isValidAuthorizedCustomerUids(data.authorizedCustomerUids) &&
+        data.storeName is string && data.storeName.size() <= 120 &&
+        isValidDisplayImageUrlOrEmpty(data.logoImageUrl) &&
+        isValidDisplayImageUrlOrEmpty(data.wallpaperImageUrl) &&
+        data.themeStyle in ['MIDNIGHT_GOLD', 'EMERALD_LUXE', 'ROYAL_NAVY', 'WARM_CREAM'] &&
+        data.displayLanguage in ['BILINGUAL', 'MY', 'EN'] &&
+        data.returnToIdleDelaySec is int && data.returnToIdleDelaySec >= 1 && data.returnToIdleDelaySec <= 60 &&
+        (!('thankYouMessageMy' in data) || (data.thankYouMessageMy is string && data.thankYouMessageMy.size() <= 300)) &&
+        (!('thankYouMessageEn' in data) || (data.thankYouMessageEn is string && data.thankYouMessageEn.size() <= 300)) &&
+        (!('thankYouDurationSec' in data) || (data.thankYouDurationSec is int && data.thankYouDurationSec >= 1 && data.thankYouDurationSec <= 15)) &&
+        (!('thankYouShowStoreLogo' in data) || data.thankYouShowStoreLogo is bool) &&
+        (!('thankYouShowBusinessName' in data) || data.thankYouShowBusinessName is bool) &&
+        (!('thankYouAnimationStyle' in data) || data.thankYouAnimationStyle in ['NEON_RING_CHECK', 'AURORA_SWEEP', 'PULSE_GLOW', 'MINIMAL_FADE']) &&
+        (!('thankYouBackgroundTheme' in data) || data.thankYouBackgroundTheme in ['DEEP_NAVY_NEON', 'ELECTRIC_SAPPHIRE', 'MIDNIGHT_AURORA', 'ROYAL_GLASS']) &&
+        (!('thankYouAnimationIntensity' in data) || data.thankYouAnimationIntensity in ['SUBTLE', 'BALANCED', 'VIBRANT']) &&
+        data.operatingHoursEnabled is bool &&
+        data.operatingStartHour is int && data.operatingStartHour >= 0 && data.operatingStartHour <= 23 &&
+        data.operatingEndHour is int && data.operatingEndHour >= 0 && data.operatingEndHour <= 23 &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    // --- 1. USERS COLLECTION (PII ISOLATED STRICTLY TO SELF) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'email', 'displayName', 'businessId', 'branchId', 'role', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'businessId', 'branchId', 'role', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 2. BUSINESSES COLLECTION ---
+    match /businesses/{businessId} {
+      allow get: if isSignedIn() && isValidId(businessId) && (
+        request.auth.uid in existing().memberUids ||
+        hasVerifiedInvite(businessId)
+      );
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+        isValidId(businessId) &&
+        incoming().ownerId == request.auth.uid &&
+        (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
+        incoming().memberUids == [request.auth.uid] &&
+        incoming().keys().hasAll(['ownerId', 'memberUids', 'name', 'businessType', 'address', 'phone', 'currency', 'joinCode', 'ownerName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'ownerUid', 'ownerEmail', 'status', 'memberUids', 'name', 'businessType', 'address', 'phone', 'currency', 'timezone', 'joinCode', 'ownerName', 'taxRatePercent', 'serviceChargePercent', 'createdAt', 'updatedAt']) &&
+        isValidBusiness(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(businessId) &&
+        isValidBusiness(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        (!('ownerUid' in existing()) || incoming().ownerUid == existing().ownerUid) &&
+        incoming().createdAt == existing().createdAt && (
+          // Action 1: Owner updates business settings
+          (isBusinessOwner(businessId) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'businessType', 'address', 'phone', 'currency', 'timezone', 'joinCode', 'ownerName', 'ownerEmail', 'status', 'taxRatePercent', 'serviceChargePercent', 'memberUids', 'updatedAt'])) ||
+          // Action 2: Invited employee adds self to memberUids upon joining
+          (hasVerifiedInvite(businessId) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+           request.auth.uid in incoming().memberUids &&
+           incoming().memberUids.hasAll(existing().memberUids) &&
+           incoming().memberUids.size() == existing().memberUids.size() + 1)
+        );
+
+      allow delete: if isSignedIn() && isValidId(businessId) && isBusinessOwner(businessId);
+
+      // --- 2a. BUSINESS MEMBERS (RBAC) ---
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(memberUid) && (
+          request.auth.uid == memberUid ||
+          request.auth.uid in existing().memberUids
+        );
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(memberUid) &&
+          incoming().keys().hasAll(['userId', 'businessId', 'ownerId', 'memberUids', 'displayName', 'email', 'role', 'branchId', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'businessId', 'ownerId', 'memberUids', 'displayName', 'email', 'role', 'branchId', 'active', 'canConfirmMmQr', 'canManagePaymentSettings', 'createdAt', 'updatedAt']) &&
+          isValidBusinessMember(incoming(), businessId, memberUid) && (
+            // Bootstrap Owner during atomic business creation
+            (request.auth.uid == memberUid &&
+             incoming().role == 'OWNER' &&
+             incoming().ownerId == request.auth.uid &&
+             existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
+             getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid) ||
+            // Invited Employee self-registration
+            (request.auth.uid == memberUid &&
+             incoming().role == 'EMPLOYEE' &&
+             (!('canConfirmMmQr' in incoming()) || incoming().canConfirmMmQr == false) &&
+             (!('canManagePaymentSettings' in incoming()) || incoming().canManagePaymentSettings == false) &&
+             hasVerifiedInvite(businessId) &&
+             incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId) ||
+            // Owner adds staff member
+            (isBusinessOwner(businessId) &&
+             incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId)
+          );
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(memberUid) &&
+          isValidBusinessMember(incoming(), businessId, memberUid) &&
+          incoming().userId == existing().userId &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessOwner(businessId) &&
+          (memberUid != existing().ownerId || incoming().role == 'OWNER') &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'branchId', 'active', 'canConfirmMmQr', 'canManagePaymentSettings', 'memberUids', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(memberUid) &&
+          isBusinessOwner(businessId) &&
+          memberUid != existing().ownerId;
+      }
+
+      // --- 2b. STAFF INVITES ---
+      match /invites/{inviteId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidEmailKey(inviteId) && (
+          request.auth.uid in existing().memberUids ||
+          (request.auth.token.email is string &&
+           request.auth.token.email_verified == true &&
+           request.auth.token.email.lower() == inviteId)
+        );
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidEmailKey(inviteId) &&
+          isBusinessOwner(businessId) &&
+          incoming().keys().hasAll(['businessId', 'ownerId', 'memberUids', 'email', 'role', 'branchId', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'ownerId', 'memberUids', 'email', 'role', 'branchId', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().email == inviteId &&
+          incoming().status == 'PENDING' &&
+          isValidStaffInvite(incoming(), businessId);
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidEmailKey(inviteId) &&
+          isValidStaffInvite(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status == 'PENDING' && (
+            // Action 1: Owner updates branch or cancels/re-issues
+            (isBusinessOwner(businessId) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['branchId', 'memberUids', 'status', 'updatedAt'])) ||
+            // Action 2: Invited employee marks ACCEPTED during join
+            (request.auth.token.email is string &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email.lower() == inviteId &&
+             incoming().status == 'ACCEPTED' &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidEmailKey(inviteId) && isBusinessOwner(businessId);
+      }
+
+      // --- 2c. BRANCHES ---
+      match /branches/{branchId} {
+        allow get: if isValidId(businessId) && isValidId(branchId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(branchId) &&
+          incoming().keys().hasAll(['businessId', 'ownerId', 'memberUids', 'name', 'address', 'phone', 'mainBranch', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'ownerId', 'memberUids', 'name', 'address', 'phone', 'mainBranch', 'createdAt', 'updatedAt']) &&
+          isValidBranch(incoming(), businessId) &&
+          isBusinessOwnerOrBootstrapping(businessId) &&
+          incoming().ownerId == getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId;
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(branchId) &&
+          isValidBranch(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          isBusinessOwner(businessId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'mainBranch', 'memberUids', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(branchId) &&
+          isBusinessOwner(businessId) &&
+          existing().mainBranch == false;
+      }
+
+      // --- 2d. PRODUCTS ---
+      match /products/{productId} {
+        allow get: if isValidId(businessId) && isValidId(productId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(productId) &&
+          incoming().keys().hasAll(['businessId', 'branchId', 'ownerId', 'memberUids', 'name', 'sku', 'barcode', 'category', 'purchasePriceMmk', 'sellingPriceMmk', 'stockQuantity', 'minStockAlert', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'branchId', 'ownerId', 'memberUids', 'name', 'sku', 'barcode', 'category', 'unit', 'variants', 'imageUri', 'purchasePriceMmk', 'sellingPriceMmk', 'stockQuantity', 'minStockAlert', 'active', 'archived', 'createdAt', 'updatedAt']) &&
+          isValidProduct(incoming(), businessId) &&
+          isBusinessOwnerOrBootstrapping(businessId) &&
+          incoming().ownerId == getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId;
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(productId) &&
+          isValidProduct(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action 1: Owner edits product details, archives/restores, restocks, adjusts, or refunds
+            (isBusinessOwner(businessId) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['branchId', 'name', 'sku', 'barcode', 'category', 'unit', 'variants', 'imageUri', 'purchasePriceMmk', 'sellingPriceMmk', 'stockQuantity', 'minStockAlert', 'active', 'archived', 'memberUids', 'updatedAt'])) ||
+            // Action 2: Business member (cashier) deducts stock strictly downward during POS checkout
+            (isBusinessMember(businessId) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt']) &&
+             incoming().stockQuantity < existing().stockQuantity &&
+             incoming().stockQuantity >= 0)
+          );
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidId(productId) && isBusinessOwner(businessId);
+      }
+
+      // --- 2e. SALES (IDEMPOTENT LEDGER WITH PARTIAL & TERMINAL REFUND LOCK) ---
+      match /sales/{saleId} {
+        allow get: if isValidId(businessId) && isValidId(saleId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(saleId) &&
+          incoming().cashierId == request.auth.uid &&
+          incoming().status == 'COMPLETED' &&
+          // MM_QR completed sales can ONLY be finalized by Owner/Manager/explicit confirmer
+          (incoming().paymentMethod != 'MM_QR' || canConfirmMmQrPayment(businessId)) &&
+          isBusinessMember(businessId) &&
+          incoming().keys().hasAll(['businessId', 'branchId', 'ownerId', 'memberUids', 'receiptNumber', 'items', 'itemCount', 'subtotalMmk', 'discountMmk', 'totalMmk', 'paymentMethod', 'cashReceivedMmk', 'changeMmk', 'status', 'cashierId', 'cashierName', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'branchId', 'ownerId', 'memberUids', 'paymentTransactionId', 'idempotencyKey', 'receiptNumber', 'items', 'itemCount', 'subtotalMmk', 'discountMmk', 'taxMmk', 'serviceChargeMmk', 'totalMmk', 'totalCogsMmk', 'refundedAmountMmk', 'customerId', 'customerName', 'paymentMethod', 'paymentReference', 'cashReceivedMmk', 'splitCashMmk', 'splitBankQrMmk', 'changeMmk', 'status', 'cashierId', 'cashierName', 'refundedQuantities', 'completedAt', 'createdAt', 'updatedAt']) &&
+          isValidSale(incoming(), businessId) &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId;
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(saleId) &&
+          isValidSale(incoming(), businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().branchId == existing().branchId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().receiptNumber == existing().receiptNumber &&
+          incoming().totalMmk == existing().totalMmk &&
+          incoming().cashierId == existing().cashierId &&
+          incoming().createdAt == existing().createdAt &&
+          // Monotonic refund state machine: COMPLETED/PARTIALLY_REFUNDED -> PARTIALLY_REFUNDED/REFUNDED; REFUNDED is strictly terminal
+          existing().status in ['COMPLETED', 'PARTIALLY_REFUNDED'] &&
+          incoming().status in ['PARTIALLY_REFUNDED', 'REFUNDED'] &&
+          incoming().refundedBy == request.auth.uid &&
+          isBusinessOwner(businessId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'refundedQuantities', 'refundedAmountMmk', 'refundedBy', 'refundReason', 'refundedAt', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // --- 2f. STOCK MOVEMENTS (IMMUTABLE AUDIT LOG) ---
+      match /stock_movements/{movementId} {
+        allow get: if isValidId(businessId) && isValidId(movementId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(movementId) &&
+          incoming().keys().hasAll(['businessId', 'branchId', 'ownerId', 'memberUids', 'productId', 'productName', 'type', 'quantityDelta', 'previousStock', 'newStock', 'performedBy', 'performedByName', 'createdAt']) &&
+          incoming().keys().hasOnly(['businessId', 'branchId', 'ownerId', 'memberUids', 'productId', 'productName', 'type', 'quantityDelta', 'previousStock', 'newStock', 'unitCostMmk', 'referenceId', 'note', 'performedBy', 'performedByName', 'createdAt']) &&
+          isValidStockMovement(incoming(), businessId) &&
+          incoming().performedBy == request.auth.uid && (
+            // Sale deduction movement by any active business member, bound atomically to sale doc
+            (incoming().type == 'SALE' &&
+             incoming().quantityDelta < 0 &&
+             'referenceId' in incoming() &&
+             isBusinessMember(businessId) &&
+             existsAfter(/databases/$(database)/documents/businesses/$(businessId)/sales/$(incoming().referenceId)) &&
+             incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId) ||
+            // Owner-authorized initial stock, restock, purchase, adjustment, damaged, or refund movement
+            (incoming().type in ['INITIAL', 'RESTOCK', 'ADJUSTMENT', 'REFUND', 'PURCHASE', 'DAMAGED'] &&
+             isBusinessOwnerOrBootstrapping(businessId) &&
+             incoming().ownerId == getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId)
+          );
+
+        allow update, delete: if false;
+      }
+
+      // --- 2g. BUSINESS PAYMENT SETTINGS (MERCHANT MM QR IMAGE CONFIGURATION) ---
+      match /businessPaymentSettings/{branchId} {
+        allow get: if isValidId(businessId) && isValidId(branchId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create, update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(branchId) &&
+          canManagePaymentSettings(businessId) &&
+          incoming().keys().hasAll(['businessId', 'branchId', 'ownerId', 'memberUids', 'mmQrConfigured', 'updatedBy', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'branchId', 'ownerId', 'memberUids', 'mmQrImageUrl', 'mmQrStoragePath', 'mmQrStorageBackend', 'mmQrConfigured', 'updatedBy', 'updatedAt']) &&
+          isValidPaymentSettings(incoming(), businessId, branchId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId;
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidId(branchId) && canManagePaymentSettings(businessId);
+      }
+
+      // --- 2h. PAYMENT TRANSACTIONS (CASH & MM QR VERIFICATION LEDGER) ---
+      match /paymentTransactions/{transactionId} {
+        allow get: if isValidId(businessId) && isValidId(transactionId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(transactionId) &&
+          isBusinessMember(businessId) &&
+          incoming().keys().hasAll(['businessId', 'branchId', 'branchName', 'ownerId', 'memberUids', 'saleDraftId', 'paymentMethod', 'items', 'itemCount', 'subtotalMmk', 'discountMmk', 'taxMmk', 'serviceChargeMmk', 'amountMMK', 'status', 'createdBy', 'createdByName', 'idempotencyKey', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['businessId', 'branchId', 'branchName', 'ownerId', 'memberUids', 'saleDraftId', 'paymentMethod', 'items', 'itemCount', 'subtotalMmk', 'discountMmk', 'taxMmk', 'serviceChargeMmk', 'amountMMK', 'status', 'createdBy', 'createdByName', 'confirmedBy', 'confirmedByName', 'cancelledBy', 'cancelReason', 'completedSaleId', 'receiptNumber', 'idempotencyKey', 'createdAt', 'confirmedAt', 'updatedAt']) &&
+          isValidPaymentTransaction(incoming(), businessId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId && (
+            // MM QR MUST always start in PENDING_CONFIRMATION (never directly COMPLETED)
+            (incoming().paymentMethod == 'MM_QR' &&
+             incoming().status == 'PENDING_CONFIRMATION' &&
+             !('confirmedBy' in incoming()) &&
+             !('completedSaleId' in incoming())) ||
+            // CASH payment transaction created atomically alongside its completed Sale
+            (incoming().paymentMethod == 'CASH' &&
+             incoming().status == 'COMPLETED' &&
+             incoming().confirmedBy == request.auth.uid &&
+             'completedSaleId' in incoming() &&
+             existsAfter(/databases/$(database)/documents/businesses/$(businessId)/sales/$(incoming().completedSaleId)))
+          );
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(transactionId) &&
+          request.resource.data.businessId == resource.data.businessId &&
+          request.resource.data.branchId == resource.data.branchId &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          request.resource.data.paymentMethod == resource.data.paymentMethod &&
+          request.resource.data.amountMMK == resource.data.amountMMK &&
+          request.resource.data.idempotencyKey == resource.data.idempotencyKey &&
+          request.resource.data.createdBy == resource.data.createdBy &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          isValidTimestamp(request.resource.data.updatedAt) && (
+            // Action 1: Owner/Manager confirms PENDING_CONFIRMATION -> COMPLETED atomically with Sale
+            (resource.data.status == 'PENDING_CONFIRMATION' &&
+             request.resource.data.status == 'COMPLETED' &&
+             request.resource.data.confirmedBy == request.auth.uid &&
+             request.resource.data.confirmedByName is string &&
+             request.resource.data.completedSaleId is string &&
+             request.resource.data.receiptNumber is string &&
+             isValidTimestamp(request.resource.data.confirmedAt) &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'confirmedBy', 'confirmedByName', 'completedSaleId', 'receiptNumber', 'confirmedAt', 'updatedAt']) &&
+             canConfirmMmQrPayment(businessId) &&
+             existsAfter(/databases/$(database)/documents/businesses/$(businessId)/sales/$(request.resource.data.completedSaleId))) ||
+            // Action 2: Active member cancels PENDING_CONFIRMATION -> CANCELLED (terminal)
+            (resource.data.status == 'PENDING_CONFIRMATION' &&
+             request.resource.data.status == 'CANCELLED' &&
+             request.resource.data.cancelledBy == request.auth.uid &&
+             request.resource.data.cancelReason is string && request.resource.data.cancelReason.size() <= 200 &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledBy', 'cancelReason', 'updatedAt']) &&
+             isBusinessMember(businessId)) ||
+            // Action 3: Active member expires PENDING_CONFIRMATION -> EXPIRED (terminal)
+            (resource.data.status == 'PENDING_CONFIRMATION' &&
+             request.resource.data.status == 'EXPIRED' &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+             isBusinessMember(businessId)) ||
+            // Action 4: Owner marks COMPLETED -> REFUNDED upon full sale refund (terminal)
+            (resource.data.status == 'COMPLETED' &&
+             request.resource.data.status == 'REFUNDED' &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+             isBusinessOwner(businessId))
+          );
+
+        allow delete: if false;
+      }
+
+      // --- 2i. DUAL-TABLET REAL-TIME POS DISPLAY SESSIONS ---
+      match /pos_sessions/{sessionId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(sessionId) && (
+          canReadBusinessSubdoc(businessId) ||
+          (resource != null && 'authorizedCustomerUids' in resource.data && request.auth.uid in resource.data.authorizedCustomerUids)
+        );
+        allow list: if isSignedIn() && (
+          request.auth.uid in existing().memberUids ||
+          ('authorizedCustomerUids' in existing() && request.auth.uid in existing().authorizedCustomerUids)
+        );
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(sessionId) &&
+          isBusinessMember(businessId) &&
+          isValidPosDisplaySession(incoming(), businessId, sessionId) &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId;
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(sessionId) &&
+          request.resource.data.businessId == resource.data.businessId &&
+          request.resource.data.sessionId == resource.data.sessionId &&
+          request.resource.data.ownerId == resource.data.ownerId && (
+            // Action 1: Owner POS / active business member pushes live cart, payment, QR, completion, or unpair updates
+            (isBusinessMember(businessId) &&
+             isValidPosDisplaySession(request.resource.data, businessId, sessionId)) ||
+            // Action 2: Authenticated Customer Display tablet claims an ACTIVE one-time pairing token atomically
+            (resource.data.pairingStatus in ['UNPAIRED', 'PAIRING_PENDING', 'PAIRED'] &&
+             request.resource.data.pairingStatus == 'PAIRED' &&
+             'activePairingCode' in resource.data &&
+             request.auth.uid in request.resource.data.authorizedCustomerUids &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authorizedCustomerUids', 'customerDeviceId', 'customerDeviceName', 'pairingStatus', 'customerLastHeartbeatMs', 'updatedAt']) &&
+             hasClaimedPairingTokenForSession(businessId, sessionId, resource.data.activePairingCode) &&
+             isValidTimestamp(request.resource.data.updatedAt)) ||
+            // Action 3: Already-paired Customer Display tablet sends heartbeat only (zero cart/price modification)
+            (resource.data.pairingStatus == 'PAIRED' &&
+             'authorizedCustomerUids' in resource.data &&
+             request.auth.uid in resource.data.authorizedCustomerUids &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['customerLastHeartbeatMs', 'updatedAt']) &&
+             isValidTimestamp(request.resource.data.updatedAt))
+          );
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidId(sessionId) && isBusinessOwner(businessId);
+      }
+
+      // --- 2j. CUSTOMER DISPLAY WALLPAPER & BRANDING SETTINGS (PER BRANCH) ---
+      match /customer_display_settings/{branchId} {
+        allow get: if isSignedIn() && isValidId(businessId) && isValidId(branchId) && (
+          canReadBusinessSubdoc(businessId) ||
+          (resource != null && 'authorizedCustomerUids' in resource.data && request.auth.uid in resource.data.authorizedCustomerUids)
+        );
+        allow list: if isSignedIn() && (
+          request.auth.uid in existing().memberUids ||
+          ('authorizedCustomerUids' in existing() && request.auth.uid in existing().authorizedCustomerUids)
+        );
+
+        allow create, update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(branchId) && (
+            // Owner/Manager configures branding, wallpaper, Thank-You screen, welcome message, operating hours
+            (canManagePaymentSettings(businessId) &&
+             request.resource.data.ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId &&
+             isValidCustomerDisplaySettings(request.resource.data, businessId, branchId)) ||
+            // Paired customer tablet registers its UID during atomic token claim (read-only settings preserved)
+            (resource != null &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authorizedCustomerUids', 'updatedAt']) &&
+             request.resource.data.authorizedCustomerUids.hasAll(resource.data.authorizedCustomerUids) &&
+             request.auth.uid in request.resource.data.authorizedCustomerUids &&
+             isValidTimestamp(request.resource.data.updatedAt))
+          );
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidId(branchId) && isBusinessOwner(businessId);
+      }
+
+      // --- 2k. SUPPLIERS (MULTI-TENANT PURCHASING DIRECTORY) ---
+      match /suppliers/{supplierId} {
+        allow get: if isValidId(businessId) && isValidId(supplierId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create, update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(supplierId) &&
+          canConfirmMmQrPayment(businessId) &&
+          incoming().businessId == businessId &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId &&
+          isValidMemberUids(incoming().memberUids) &&
+          incoming().ownerId in incoming().memberUids &&
+          incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 120 &&
+          (!('phone' in incoming()) || (incoming().phone is string && incoming().phone.size() <= 40)) &&
+          (!('email' in incoming()) || (incoming().email is string && incoming().email.size() <= 150)) &&
+          (!('address' in incoming()) || (incoming().address is string && incoming().address.size() <= 300)) &&
+          (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 300)) &&
+          (!('active' in incoming()) || incoming().active is bool) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidId(supplierId) && isBusinessOwner(businessId);
+      }
+
+      // --- 2l. STOCK PURCHASES (SEPARATED FROM OPERATING EXPENSES; RECOGNIZED VIA COGS ON SALE) ---
+      match /purchases/{purchaseId} {
+        allow get: if isValidId(businessId) && isValidId(purchaseId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(purchaseId) &&
+          canConfirmMmQrPayment(businessId) &&
+          incoming().businessId == businessId &&
+          incoming().branchId is string && incoming().branchId.size() >= 1 &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId &&
+          isValidMemberUids(incoming().memberUids) &&
+          incoming().ownerId in incoming().memberUids &&
+          incoming().supplierName is string && incoming().supplierName.size() >= 1 && incoming().supplierName.size() <= 120 &&
+          incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100 &&
+          incoming().totalCostMmk is int && incoming().totalCostMmk >= 0 && incoming().totalCostMmk <= 2000000000 &&
+          incoming().paidAmountMmk is int && incoming().paidAmountMmk >= 0 && incoming().paidAmountMmk <= incoming().totalCostMmk &&
+          incoming().outstandingAmountMmk is int && incoming().outstandingAmountMmk == (incoming().totalCostMmk - incoming().paidAmountMmk) &&
+          incoming().paymentStatus in ['PAID', 'PARTIAL', 'UNPAID'] &&
+          incoming().recordedBy == request.auth.uid &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(purchaseId) &&
+          canConfirmMmQrPayment(businessId) &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().totalCostMmk == existing().totalCostMmk &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().paidAmountMmk is int && incoming().paidAmountMmk >= 0 && incoming().paidAmountMmk <= existing().totalCostMmk &&
+          incoming().outstandingAmountMmk == (existing().totalCostMmk - incoming().paidAmountMmk) &&
+          incoming().paymentStatus in ['PAID', 'PARTIAL', 'UNPAID'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['paidAmountMmk', 'outstandingAmountMmk', 'paymentStatus', 'note', 'updatedAt']) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow delete: if false;
+      }
+
+      // --- 2m. OPERATING EXPENSES (OPEX FOR NET PROFIT / LOSS) ---
+      match /expenses/{expenseId} {
+        allow get: if isValidId(businessId) && isValidId(expenseId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create, update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(expenseId) &&
+          canConfirmMmQrPayment(businessId) &&
+          incoming().businessId == businessId &&
+          incoming().branchId is string && incoming().branchId.size() >= 1 &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId &&
+          isValidMemberUids(incoming().memberUids) &&
+          incoming().ownerId in incoming().memberUids &&
+          incoming().category in ['RENT', 'UTILITIES', 'SALARIES', 'MARKETING', 'SUPPLIES', 'TRANSPORT', 'MAINTENANCE', 'TAX_FEE', 'OTHER'] &&
+          incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160 &&
+          incoming().amountMmk is int && incoming().amountMmk > 0 && incoming().amountMmk <= 2000000000 &&
+          incoming().recordedBy is string && incoming().recordedBy.size() >= 1 &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidId(expenseId) && isBusinessOwner(businessId);
+      }
+
+      // --- 2n. CUSTOMERS (SHOP CRM DIRECTORY) ---
+      match /customers/{customerId} {
+        allow get: if isValidId(businessId) && isValidId(customerId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create, update: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(customerId) &&
+          isBusinessMember(businessId) &&
+          incoming().businessId == businessId &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId &&
+          isValidMemberUids(incoming().memberUids) &&
+          incoming().ownerId in incoming().memberUids &&
+          incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 120 &&
+          (!('totalSpentMmk' in incoming()) || (incoming().totalSpentMmk is int && incoming().totalSpentMmk >= 0)) &&
+          (!('visitCount' in incoming()) || (incoming().visitCount is int && incoming().visitCount >= 0)) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt);
+
+        allow delete: if isSignedIn() && isValidId(businessId) && isValidId(customerId) && isBusinessOwner(businessId);
+      }
+
+      // --- 2o. AUDIT LOGS (IMMUTABLE FINANCIAL & ADMIN AUDIT TRAIL) ---
+      match /audit_logs/{logId} {
+        allow get: if isValidId(businessId) && isValidId(logId) && canReadBusinessSubdoc(businessId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+          isValidId(businessId) &&
+          isValidId(logId) &&
+          isBusinessMember(businessId) &&
+          incoming().businessId == businessId &&
+          incoming().ownerId == get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId &&
+          isValidMemberUids(incoming().memberUids) &&
+          incoming().ownerId in incoming().memberUids &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().action is string && incoming().action.size() >= 1 && incoming().action.size() <= 80 &&
+          incoming().summary is string && incoming().summary.size() >= 1 && incoming().summary.size() <= 400 &&
+          isValidTimestamp(incoming().createdAt);
+
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // 3. ONE-TIME DUAL-TABLET PAIRING TOKENS (SINGLE-DOC GET ONLY; NO LISTING)
+    // =========================================================================
+    match /pos_pairing_tokens/{tokenCode} {
+      // Single-document lookup by exact token code only — listing is strictly forbidden!
+      allow get: if isSignedIn() && isValidId(tokenCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(tokenCode) &&
+        isValidPairingToken(incoming(), tokenCode) &&
+        incoming().status == 'ACTIVE' &&
+        (isBusinessOwner(incoming().businessId) || canConfirmMmQrPayment(incoming().businessId));
+
+      allow update: if isSignedIn() &&
+        isValidId(tokenCode) &&
+        isValidPairingToken(incoming(), tokenCode) &&
+        incoming().code == existing().code &&
+        incoming().businessId == existing().businessId &&
+        incoming().branchId == existing().branchId &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt && (
+          // Action 1: Customer Display tablet atomically claims an ACTIVE, non-expired one-time token
+          (existing().status == 'ACTIVE' &&
+           existing().expiresAtMs >= request.time.toMillis() &&
+           incoming().status == 'CLAIMED' &&
+           incoming().claimedByUid == request.auth.uid &&
+           (!('claimedDeviceRole' in incoming()) || incoming().claimedDeviceRole == 'CUSTOMER_DISPLAY') &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'claimedByDeviceId', 'claimedByDeviceName', 'claimedDeviceRole', 'updatedAt'])) ||
+          // Action 2: Owner revokes token
+          (isBusinessOwner(existing().businessId) &&
+           incoming().status == 'REVOKED' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(tokenCode) && isBusinessOwner(existing().businessId);
+    }
+  }
+}

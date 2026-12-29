@@ -1,0 +1,96 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny — no public read or write anywhere in the bucket.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSafeSegment(seg) {
+      return seg is string && seg.matches('^[a-zA-Z0-9_\\-]{1,128}$');
+    }
+
+    function isValidQrFileName(fileName) {
+      return fileName is string &&
+        fileName.matches('^mmqr_[0-9]+_[a-zA-Z0-9]{6,16}\\.(png|jpg|jpeg)$');
+    }
+
+    function isValidQrUpload() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType in ['image/png', 'image/jpeg'];
+    }
+
+    // Custom-claim RBAC when claims are minted for business owners / payment managers
+    function hasPaymentManagerClaim(businessId) {
+      return isSignedIn() &&
+        request.auth.token.businessId == businessId &&
+        (request.auth.token.role == 'OWNER' ||
+         request.auth.token.canManagePaymentSettings == true);
+    }
+
+    function hasBusinessMemberClaim(businessId) {
+      return isSignedIn() &&
+        request.auth.token.businessId == businessId;
+    }
+
+    // Metadata ownership binding:
+    // Note: My POS uses a named Cloud Firestore database (not "(default)"), and
+    // Firebase Storage Rules cross-service firestore.get() only queries "(default)".
+    // Binding ownerUid + businessId + branchId in object metadata guarantees that:
+    //  1) Only authenticated users can upload into their own owner-bound QR path,
+    //  2) No user from another business can overwrite or delete an existing QR object,
+    //  3) Firestore businessPaymentSettings/{branchId} enforces authoritative RBAC
+    //     (canManagePaymentSettings(businessId)) before any QR URL becomes active in POS.
+    function isOwnerMetadataMatch(businessId, branchId) {
+      return isSignedIn() &&
+        request.resource != null &&
+        request.resource.metadata != null &&
+        request.resource.metadata.businessId == businessId &&
+        request.resource.metadata.branchId == branchId &&
+        request.resource.metadata.ownerUid == request.auth.uid;
+    }
+
+    function isExistingOwner(businessId) {
+      return isSignedIn() &&
+        resource != null &&
+        resource.metadata != null &&
+        resource.metadata.businessId == businessId &&
+        resource.metadata.ownerUid == request.auth.uid;
+    }
+
+    // Merchant MM QR code images scoped strictly per business and branch:
+    // businesses/{businessId}/branches/{branchId}/payment/mmqr/{uniqueFileName}
+    match /businesses/{businessId}/branches/{branchId}/payment/mmqr/{fileName} {
+      allow read: if isSignedIn() &&
+        isSafeSegment(businessId) &&
+        isSafeSegment(branchId) &&
+        (hasBusinessMemberClaim(businessId) || isExistingOwner(businessId));
+
+      allow create: if isSignedIn() &&
+        isSafeSegment(businessId) &&
+        isSafeSegment(branchId) &&
+        isValidQrFileName(fileName) &&
+        isValidQrUpload() &&
+        (hasPaymentManagerClaim(businessId) || isOwnerMetadataMatch(businessId, branchId));
+
+      allow update: if isSignedIn() &&
+        isSafeSegment(businessId) &&
+        isSafeSegment(branchId) &&
+        isValidQrFileName(fileName) &&
+        isValidQrUpload() &&
+        (hasPaymentManagerClaim(businessId) ||
+         (isExistingOwner(businessId) && isOwnerMetadataMatch(businessId, branchId)));
+
+      allow delete: if isSignedIn() &&
+        isSafeSegment(businessId) &&
+        isSafeSegment(branchId) &&
+        (hasPaymentManagerClaim(businessId) || isExistingOwner(businessId));
+    }
+  }
+}

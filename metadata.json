@@ -1,0 +1,6 @@
+{
+  "name": "My POS",
+  "description": "Modern retail POS and real-time inventory app for the Myanmar market with camera barcode scanning, MMK checkout, and Cloud Firestore sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
